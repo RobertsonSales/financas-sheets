@@ -334,6 +334,7 @@ td.diff{color:color-mix(in oklab,var(--accent) 65%,var(--text));font-weight:700}
       <button class="btn" id="xlsBtn">📗 Excel</button>
       <button class="btn" id="concBtn" title="Conciliação de ativos e passivos em uma data">⚖️ Conciliação</button>
       <button class="btn" id="cadBtn" title="Cadastrar naturezas, classificações, categorias e formas de pagamento/recebimento">⚙️ Cadastros</button>
+      <button class="btn" id="prefsBtn" title="Preferências da sua conta (ex.: quitação automática de despesas no vencimento)">🪪 Preferências</button>
       <a class="btn" id="helpBtn" href="#" target="_blank" rel="noopener" title="Abrir o tutorial em nova aba">❓ Tutorial</a>
     </div>
   </div>
@@ -405,6 +406,22 @@ td.diff{color:color-mix(in oklab,var(--accent) 65%,var(--text));font-weight:700}
       <div class="field"><label id="lblIPay">Forma de pagto./receb.</label><div class="fld-row"><select id="iPay" required></select><button type="button" class="btn" data-add="pay" title="Cadastrar nova forma de pagamento/recebimento" aria-label="Cadastrar nova forma de pagamento ou recebimento">＋</button></div></div>
       <div class="field full hidden" id="quitWrap"><label class="chk" for="iQuit" style="display:flex;gap:10px;align-items:center;cursor:pointer;font-weight:700;text-transform:none;letter-spacing:0;font-size:.95rem"><input type="checkbox" id="iQuit" style="width:20px;height:20px;accent-color:var(--primary)"><span>Quitado (despesa já paga)</span></label><div class="hint" id="quitHint"></div></div>
     </div>
+    <div class="modal-foot"><button type="button" class="btn" data-close>Cancelar</button><button class="btn btn-primary" type="submit">Salvar</button></div>
+  </form>
+</div>
+
+
+<!-- PREFERÊNCIAS DO USUÁRIO -->
+<div class="modal hidden" id="prefsModal">
+  <form class="card" id="prefsForm" style="max-width:520px">
+    <h3>Preferências da conta</h3>
+    <p class="hint" style="margin:2px 0 12px">Estas opções valem para a sua conta (e-mail de login) em qualquer aparelho.</p>
+    <label class="chk" for="pAutoQuit" style="display:flex;gap:10px;align-items:flex-start;cursor:pointer;font-weight:700;text-transform:none;letter-spacing:0;font-size:.95rem">
+      <input type="checkbox" id="pAutoQuit" style="width:20px;height:20px;margin-top:2px;accent-color:var(--primary)">
+      <span>Quitar automaticamente as despesas na data do vencimento</span>
+    </label>
+    <div class="hint" id="pAutoQuitHint" style="margin-top:6px"></div>
+    <p class="hint" style="margin-top:10px">A verificação é feita uma vez por dia, na planilha (Google Apps Script). Somente despesas <b>em aberto</b> do Fluxo de caixa, cujo vencimento (Previsão) chegou, são marcadas como quitadas, com a origem <b>“Automático (vencimento)”</b>. Lançamentos que você já quitou manualmente não são alterados. Requer a instalação do gatilho diário no Apps Script (veja as instruções do Code.js).</p>
     <div class="modal-foot"><button type="button" class="btn" data-close>Cancelar</button><button class="btn btn-primary" type="submit">Salvar</button></div>
   </form>
 </div>
@@ -676,6 +693,8 @@ function demoApi(method, b){
   if (b?.action==='cfg_get') return { ok:true, cfg: JSON.parse(localStorage.getItem('fp-cfg:demo') || 'null') };
   if (b?.action==='cfg_set') { localStorage.setItem('fp-cfg:demo', JSON.stringify(b.cfg)); return { ok:true }; }
   if (b?.action==='cfg_usage') return { ok:true, usage: usageFromRows((JSON.parse(localStorage.getItem('fp-demo') || 'null') || demoSeed()).map(normRow)) };
+  if (b?.action==='prefs_get') return { ok:true, prefs:{ autoQuit: localStorage.getItem('fp-prefs:demo')==='1' } };
+  if (b?.action==='prefs_set') { localStorage.setItem('fp-prefs:demo', b.prefs?.autoQuit ? '1' : '0'); return { ok:true, prefs:{ autoQuit: !!b.prefs?.autoQuit } }; }
   let d = JSON.parse(localStorage.getItem('fp-demo') || 'null') || demoSeed();
   if (method==='POST'){
     if (b.action==='create') d.push(...b.rows.map(r=>({...r,id:r.id||uid()})));
@@ -702,7 +721,7 @@ function offerDemo(e){
   return false;
 }
 // Lançamentos antigos não têm módulo/natureza: viram "Fluxo de caixa" (F) com Receita/Despesa.
-const normRow = r => { const o = { ...r, previsao: r.previsao || r.data, diaVenc: r.diaVenc || '', modulo: r.modulo==='I' ? 'I' : 'F', natureza: r.natureza || (r.tipoReceita ? 'Receita' : 'Despesa'), categoria: r.categoria || '', origem: r.origem || '' };
+const normRow = r => { const o = { ...r, previsao: r.previsao || r.data, diaVenc: r.diaVenc || '', modulo: r.modulo==='I' ? 'I' : 'F', natureza: r.natureza || (r.tipoReceita ? 'Receita' : 'Despesa'), categoria: r.categoria || '', origem: r.origem || '', quitadoEm: r.quitadoEm || '', quitadoPor: r.quitadoPor || '' };
   const q = String(r.quitado || '').trim().toLowerCase(); o.quitado = (o.modulo==='F' && !o.tipoReceita && (q==='sim' || q==='não' || q==='nao')) ? (q==='sim' ? 'Sim' : 'Não') : ''; return o; };
 /* Quitado: só vale para despesas do Fluxo de caixa e é informado pelo usuário (checkbox).
    A Ocorrência é o fato gerador (compra, aquisição); o VENCIMENTO é a Previsão e é ela que define se a despesa está vencida.
@@ -719,7 +738,7 @@ async function load(){
   try { await ensureAuth(); }
   catch (e) { loading(false); if (e.cancel) return false; if (offerDemo(e)) return load(); return false; }
   loading(true);
-  try { const [j] = await Promise.all([api('GET'), loadCfg()]); rows = (j.data || []).map(normRow); }
+  try { const [j] = await Promise.all([api('GET'), loadCfg(), loadPrefs()]); rows = (j.data || []).map(normRow); }
   catch (e) {
     loading(false);
     if (e.cancel) return false;
@@ -1043,6 +1062,36 @@ async function saveCfg(){
   catch (e) { if (!cfgWarned) { cfgWarned = true; toast('Cadastro salvo só neste aparelho. Publique a nova versão do Code.js. ' + e.message); } }
 }
 const norm = s => String(s||'').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+
+/* ===================== PREFERÊNCIAS DO USUÁRIO (quitação automática) =====================
+   Cada usuário decide, no painel, se quer que as despesas em aberto sejam quitadas automaticamente na data do
+   vencimento (Previsão). A opção fica gravada na planilha (aba "Config", chave "prefs") e vale para a conta
+   inteira. A rotina diária que executa a quitação roda no Apps Script (função quitarVencidasAuto). */
+let PREFS = { autoQuit:false }, prefsLoading = null;
+async function loadPrefs(){
+  if (prefsLoading) return prefsLoading;
+  prefsLoading = (async () => {
+    try { const j = await api('POST', { action:'prefs_get' }); if (j.prefs && typeof j.prefs === 'object') PREFS = { autoQuit: !!j.prefs.autoQuit }; }
+    catch (e) { /* sem a nova versão do backend, segue com o padrão (desligada) */ }
+  })();
+  return prefsLoading;
+}
+async function savePrefs(){
+  try { const j = await api('POST', { action:'prefs_set', prefs:PREFS }); if (j.prefs) PREFS = { autoQuit: !!j.prefs.autoQuit }; }
+  catch (e) { if (!e.cancel) toast('Preferência salva só neste aparelho. Publique a nova versão do Code.js. ' + e.message); }
+}
+function paintPrefsHint(){ $('#pAutoQuitHint').textContent = $('#pAutoQuit').checked
+  ? 'Ativa: as despesas em aberto do Fluxo de caixa serão quitadas automaticamente quando o vencimento (Previsão) chegar, com a origem "Automático (vencimento)".'
+  : 'Inativa: cada despesa só é quitada quando você marca manualmente na tabela ou no formulário.'; }
+$('#prefsBtn').onclick = () => { $('#pAutoQuit').checked = !!PREFS.autoQuit; paintPrefsHint(); $('#prefsModal').classList.remove('hidden'); setTimeout(()=>$('#pAutoQuit').focus(), 30); };
+$('#pAutoQuit').addEventListener('change', paintPrefsHint);
+$('#prefsForm').onsubmit = async e => {
+  e.preventDefault(); const novo = $('#pAutoQuit').checked;
+  $('#prefsModal').classList.add('hidden');
+  if (novo === PREFS.autoQuit) return toast('Nenhuma alteração nas preferências.');
+  PREFS.autoQuit = novo; loading(true); await savePrefs(); loading(false);
+  toast(novo ? 'Quitação automática ATIVADA: despesas serão quitadas no vencimento.' : 'Quitação automática DESATIVADA.');
+};
 const uniq = a => [...new Set(a)];
 const isHid = (m,k,x) => arr(CFG[m].hid?.[k]).some(h => h.n===x.n && (h.nat||'')===(x.nat||''));
 const items = (m,k) => [ ...DEF[m][k].filter(x=>!isHid(m,k,x)).map(x=>({...x,def:true})), ...arr(CFG[m][k]).map(x=>({...x,def:false})) ];
@@ -2363,5 +2412,6 @@ function buildBalPDF(M){
   return doc;
 }
 </script>
+<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/vce701823e78c4301a35b7e07294d87301792088814092" integrity="sha512-UKNk8GbxkABxKcXYuLkO16EleLGUkcvJWtpSNmExE0Too3ZaFAxTscNWEc1OdAv5/BikHawapSCaiD2XCmp+Bw==" data-cf-beacon='{"version":"2024.11.0","token":"4edd5f8ec12a48cfa682ab8261b80a79","spa":2}' crossorigin="anonymous"></script>
 </body>
 </html>
