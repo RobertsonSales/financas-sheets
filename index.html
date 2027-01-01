@@ -357,7 +357,7 @@ td.diff{color:color-mix(in oklab,var(--accent) 65%,var(--text));font-weight:700}
   </div>
   <div class="card filters">
     <div class="field"><label>Buscar</label><input id="fText" placeholder="Descrição, forma..."></div>
-    <div class="field"><label>Período por</label><div class="ms" id="fDm"><button type="button" class="ms-btn" aria-haspopup="listbox" aria-expanded="false" title="Datas consideradas pelo filtro De/Até"><span class="ms-lbl">Ocorrência</span><span class="ms-arrow">▾</span></button><div class="ms-panel hidden"><input type="search" class="ms-search" style="display:none" tabindex="-1" aria-hidden="true"><label class="ms-opt ms-all"><input type="checkbox"> <span>Todos os eventos</span></label><div class="ms-list" role="listbox" aria-multiselectable="true"></div></div></div></div>
+    <div class="field"><label for="fDm">Período por</label><select id="fDm" title="Data considerada pelo filtro De/Até"><option value="previsao">Previsão</option><option value="data">Ocorrência</option></select></div>
     <div class="field" id="stField"><label for="fSt">Situação</label><select id="fSt" title="Vale para as despesas do Fluxo de caixa"><option value="all">Todas</option><option value="quit">Quitadas</option><option value="open">Em aberto</option><option value="over">Vencidas</option></select></div>
     <div class="field"><label>De</label><input type="date" id="fFrom"></div>
     <div class="field"><label>Até</label><input type="date" id="fTo"></div>
@@ -960,7 +960,7 @@ const data = () => rows.filter(r => r.modulo === MOD);
 // comanda filtros de período, saldo inicial, gráficos, ordenação padrão e relatórios.
 /* "Período por" aceita uma ou mais datas: o filtro De/Até vale quando QUALQUER das datas marcadas cai no intervalo.
    DMF = datas marcadas · DM = data de referência (ocorrência, salvo quando só a previsão está marcada), usada para ordenar, agrupar por mês e acumular. */
-let DM = 'data', DMF = ['data'], RNG = { fd:null, td:null };
+let DM = 'previsao', DMF = ['previsao'], RNG = { fd:null, td:null };
 let prevLinked = true;
 const prevOf = r => r.previsao || r.data;
 const dmDate = (r, f) => parseBR(f === 'previsao' ? prevOf(r) : r.data);
@@ -980,21 +980,18 @@ function refDate(r, l = pDMF()){   // com as duas datas marcadas e um intervalo 
   for (const f of l) { const d = dmDate(r, f); if ((!RNG.fd || d >= RNG.fd) && (!RNG.td || d <= RNG.td)) return d; }
   return first;
 }
-const DM_ITEMS = [{ v:'data', t:'Ocorrência' }, { v:'previsao', t:'Previsão' }];
-MS.fDm = initMulti('#fDm', 'Todos', () => onDmChange());
-MS.fDm.setItems(DM_ITEMS);
-(() => { let sel = ['data']; try { const v = localStorage.getItem('fp-dm'); if (v === 'previsao' || v === 'data') sel = [v]; else { const a = JSON.parse(v); if (Array.isArray(a) && a.some(x => x==='data' || x==='previsao')) sel = a; } } catch {} setDM(sel); MS.fDm.setSel(DMF); })();
+// A Previsão é a data principal. Chave nova (fp-dm2): preferências antigas (Ocorrência/Todos) são desconsideradas.
+(() => { let v = 'previsao'; try { if (localStorage.getItem('fp-dm2') === 'data') v = 'data'; } catch {} setDM([v]); $('#fDm').value = v; })();
+$('#fDm').addEventListener('change', () => onDmChange());
 sortKey = DM;
 function paintDM(){
   $('#chT1').textContent = MODCFG[MOD].c1 + chSfx();
-  const btn = $('#fDm .ms-btn'), fixo = porVenc();
-  btn.disabled = fixo; btn.title = fixo ? 'Com uma Situação selecionada, o período vale pelo vencimento (Previsão)' : 'Datas consideradas pelo filtro De/Até';
-  if (fixo) { MS.fDm.close(); $('#fDm .ms-lbl').textContent = 'Previsão (vencimento)'; } else MS.fDm.setSel(DMF);
+  const sel = $('#fDm'), fixo = porVenc();
+  sel.disabled = fixo; sel.title = fixo ? 'Com uma Situação selecionada, o período vale pelo vencimento (Previsão)' : 'Data considerada pelo filtro De/Até';
+  sel.value = fixo ? 'previsao' : DM;
 }
 function onDmChange(){
-  const sel = MS.fDm.all ? ['data','previsao'] : [...MS.fDm.sel];
-  if (!sel.length) { MS.fDm.setSel(['data']); sel.push('data'); }   // ao menos uma data precisa valer
-  setDM(sel); try { localStorage.setItem('fp-dm', JSON.stringify(DMF)); } catch {}
+  setDM([$('#fDm').value]); try { localStorage.setItem('fp-dm2', DM); } catch {}
   if (sortKey === 'data' || sortKey === 'previsao') sortKey = DM;
   page = 1; paintDM(); render();
 }
