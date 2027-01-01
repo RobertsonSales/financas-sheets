@@ -721,7 +721,22 @@ function offerDemo(e){
   return false;
 }
 // Lançamentos antigos não têm módulo/natureza: viram "Fluxo de caixa" (F) com Receita/Despesa.
-const normRow = r => { const o = { ...r, previsao: r.previsao || r.data, diaVenc: r.diaVenc || '', modulo: r.modulo==='I' ? 'I' : 'F', natureza: r.natureza || (r.tipoReceita ? 'Receita' : 'Despesa'), categoria: r.categoria || '', origem: r.origem || '', quitadoEm: r.quitadoEm || '', quitadoPor: r.quitadoPor || '' };
+// Datas sempre em DD/MM/AAAA, venham como vierem do backend (texto, ISO/UTC ou número serial da planilha).
+const SHEET_TZ = 'America/Sao_Paulo';
+function normDate(v){
+  if (v === null || v === undefined || v === '') return '';
+  if (typeof v === 'number') return v > 20000 ? toBR(new Date(1899, 11, 30 + Math.floor(v))) : String(v);
+  const s = String(v).trim(), p2 = n => String(n).padStart(2,'0');
+  let m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})(?!\d)/);
+  if (m) return `${p2(m[1])}/${p2(m[2])}/${m[3].length === 2 ? '20' + m[3] : m[3]}`;
+  m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:$|[T ]00:00(?::00(?:\.0+)?)?(?:Z|\+00:00)?$)/);   // data pura ou meia-noite UTC: não converte
+  if (m) return `${m[3]}/${m[2]}/${m[1]}`;
+  const d = new Date(s);
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s) && !isNaN(d)) return d.toLocaleDateString('pt-BR', { timeZone:SHEET_TZ, day:'2-digit', month:'2-digit', year:'numeric' });
+  return s;
+}
+const normNum = v => { if (typeof v === 'number') return v; let s = String(v ?? '').replace(/[^\d,.-]/g,''); if (s.includes(',')) s = s.replace(/\./g,'').replace(',','.'); return +s || 0; };
+const normRow = r => { const data = normDate(r.data); const o = { ...r, data, valor: normNum(r.valor), previsao: normDate(r.previsao) || data, diaVenc: r.diaVenc || '', modulo: r.modulo==='I' ? 'I' : 'F', natureza: r.natureza || (r.tipoReceita ? 'Receita' : 'Despesa'), categoria: r.categoria || '', origem: r.origem || '', quitadoEm: r.quitadoEm || '', quitadoPor: r.quitadoPor || '' };
   const q = String(r.quitado || '').trim().toLowerCase(); o.quitado = (o.modulo==='F' && !o.tipoReceita && (q==='sim' || q==='não' || q==='nao')) ? (q==='sim' ? 'Sim' : 'Não') : ''; return o; };
 /* Quitado: só vale para despesas do Fluxo de caixa e é informado pelo usuário (checkbox).
    A Ocorrência é o fato gerador (compra, aquisição); o VENCIMENTO é a Previsão e é ela que define se a despesa está vencida.
@@ -924,7 +939,7 @@ function initMulti(rootSel, allLabel, onChange){
     },
     clear(){ st.all = true; st.sel.clear(); sync(); },   // usado por "Limpar filtros"
     setSel(vals){ const v = vals.filter(x => st.items.some(i => i.v === x)); if (v.length && v.length === st.items.length) { st.all = true; st.sel.clear(); } else { st.all = false; st.sel = new Set(v); } sync(); },
-    pass(v){ return st.all || st.sel.has(v); },
+    pass(v){ return st.all || st.sel.has(v === NO_CAT ? v : norm(v)); },
     labels(){ return [...st.sel].map(textOf); }
   });
   return st;
@@ -1121,7 +1136,8 @@ function addItem(m, kind, o){   // retorna mensagem de erro ou ''
   return '';
 }
 function fillLists(){   // filtros do painel (natureza, classificação, categoria, forma)
-  const d = data(), srt = a => a.sort((x,y)=>x.localeCompare(y,'pt-BR')), mk = a => a.map(p=>({v:p,t:p}));
+  const d = data(), srt = a => a.sort((x,y)=>x.localeCompare(y,'pt-BR'));
+  const mk = a => { const m = new Map(); a.forEach(p => { const k = norm(p); if (k && !m.has(k)) m.set(k, { v:k, t:String(p).trim() }); }); return [...m.values()]; };   // grafias equivalentes viram um só item
   MS.fNat.setItems(mk(uniq([...natsOf(MOD).map(x=>x.n), ...d.map(natName)])));
   MS.fCls.setItems(mk(uniq([...items(MOD,'cls').map(x=>x.n), ...d.map(clsOf).filter(Boolean)])));
   MS.fPay.setItems(mk(srt(uniq([...allPays(MOD), ...d.map(r=>r.formaPagto).filter(Boolean)]))));
@@ -1243,7 +1259,7 @@ $('#cadBody').onclick = async e => {
 /* ===================== FILTROS ===================== */
 const stMatch = r => isDesp(r) && ($('#fSt').value==='quit' ? isPaid(r) : $('#fSt').value==='open' ? !isPaid(r) : stTxt(r)==='Vencido');
 function filtered(mode){   // mode='before' => lançamentos anteriores à data inicial (para o saldo inicial)
-  const q = $('#fText').value.trim().toLowerCase(), from = $('#fFrom').value, to = $('#fTo').value;
+  const q = norm($('#fText').value), from = $('#fFrom').value, to = $('#fTo').value;
   const nSel = MS.fNat, cSel = MS.fCls, pSel = MS.fPay, kSel = MS.fCat;
   const fd = from ? new Date(from+'T00:00') : null, td = to ? new Date(to+'T23:59') : null;
   RNG = { fd, td };
@@ -1252,25 +1268,27 @@ function filtered(mode){   // mode='before' => lançamentos anteriores à data i
     const ds = DMF.map(f => dmDate(r, f));
     if (mode==='before'){ if (!fd || Math.max(...ds) >= fd) return false; }   // todas as datas marcadas antes de "De"
     else if (!ds.some(d => (!fd || d >= fd) && (!td || d <= td))) return false;   // qualquer data marcada dentro de De/Até
-    if (stOn && mode!=='before' && !stMatch(r)) return false;
+    if (stOn && !stMatch(r)) return false;   // vale também para o saldo inicial
     if (!nSel.pass(natName(r))) return false; if (!cSel.pass(clsOf(r))) return false;
     if (!pSel.pass(r.formaPagto)) return false;
     if (!kSel.pass(r.categoria || NO_CAT)) return false;
-    if (q && !`${r.descricao} ${r.categoria||''} ${r.formaPagto} ${natName(r)} ${clsOf(r)} ${r.valor} ${stTxt(r)}`.toLowerCase().includes(q)) return false;
+    if (q && !norm(`${r.descricao} ${r.categoria||''} ${r.formaPagto} ${natName(r)} ${clsOf(r)} ${r.valor} ${(+r.valor).toFixed(2).replace('.',',')} ${brl(+r.valor)} ${stTxt(r)}`).replace(/\u00a0/g,' ').includes(q)) return false;
     return true;
   });
 }
 let _fT = 0; $('#fText').addEventListener('input', () => { clearTimeout(_fT); _fT = setTimeout(() => { page=1; render(); }, 150); });   // não refaz tudo a cada tecla
-['#fFrom','#fTo'].forEach(s=>$(s).addEventListener('input',()=>{ page=1; render(); }));
+['#fFrom','#fTo'].forEach(s=>$(s).addEventListener('input',()=>{ setChip(''); page=1; render(); }));
 $('#clearBtn').onclick = () => { resetFilters(); render(); };
-$('#fSt').addEventListener('change', () => { page = 1; render(); });
+$('#fSt').addEventListener('change', () => { setChip(''); page = 1; render(); });
 function setChip(q){ document.querySelectorAll('#quick .chip').forEach(c=>c.classList.toggle('on',c.dataset.q===q)); }
 $('#quick').onclick = e => {
-  const q = e.target.dataset.q; if (!q) return; setChip(q);
+  const q = e.target.dataset.q; if (!q) return;
+  if (q!=='open' && $('#quick [data-q=open]').classList.contains('on')) $('#fSt').value = 'all';   // sair de "A pagar" desfaz a Situação que ele aplicou
+  setChip(q);
   const t = new Date(), y=t.getFullYear(), m=t.getMonth(); let a='', b='';
   if (q==='month'){ a=new Date(y,m,1); b=new Date(y,m+1,0); }
   if (q==='prev'){ a=new Date(y,m-1,1); b=new Date(y,m,0); }
-  if (q==='90'){ a=new Date(t-90*864e5); b=t; }
+  if (q==='90'){ a=new Date(y,m,t.getDate()-89); b=t; }   // 90 dias contando hoje
   if (q==='year'){ a=new Date(y,0,1); b=new Date(y,11,31); }
   if (q==='future'){ a=new Date(t.getTime()+864e5); b=''; }
   if (q==='open'){ a=''; b=''; $('#fSt').value = 'open'; }   // atalho: todas as despesas em aberto, sem limite de datas
@@ -1279,12 +1297,12 @@ $('#quick').onclick = e => {
 };
 
 /* ===================== RENDER ===================== */
-function totals(list){ const sm = a => a.reduce((s,r)=>s+ +r.valor,0), D = list.filter(r=>natOf(r)==='D'); const inc = sm(list.filter(r=>natOf(r)==='R')), exp = sm(D.filter(isPaid)), open = sm(D.filter(r=>!isPaid(r))); return {inc,exp,open,bal:inc-exp}; }   // despesas em aberto não entram no saldo
+function totals(list){ const sm = a => a.reduce((s,r)=>s+ +r.valor,0), D = list.filter(r=>natOf(r)==='D'); const inc = sm(list.filter(r=>natOf(r)==='R')), exp = sm(D.filter(isPaid)), open = sm(D.filter(r=>!isPaid(r))); return {inc:round2(inc),exp:round2(exp),open:round2(open),bal:round2(inc-exp)}; }   // despesas em aberto não entram no saldo
 function balances(list, t){
   // Saldo inicial = acumulado antes da data "De" (mesmos demais filtros); sem "De", parte de zero. Final = inicial + período.
   const fromISO = $('#fFrom').value, open = fromISO ? totals(filtered('before')).bal : 0;
   const last = list.reduce((m,r)=>{ const d=refDate(r); return !m||d>m?d:m; }, null);
-  return { fromISO, open, close: open + t.bal, last };
+  return { fromISO, open, close: round2(open + t.bal), last };
 }
 /* Capital médio investido, ponderado pelo tempo (lógica do método Dietz modificado): saldo de abertura mais os fluxos de capital
    (aportes somam, resgates e taxas subtraem), cada um ponderado pelo tempo em que permaneceu aplicado até o fim do período.
@@ -1322,9 +1340,9 @@ function metrics(list){
     { l:'Despesas', v:t.exp, cls:'exp', bar:true, hint:'Somente quitadas' },
     { l:'A pagar', v:t.open, cls:'exp', bar:true, hint:'Despesas em aberto (fora do saldo)' },
     { l:'Saldo do período', v:t.bal, sg:true, hint: t.inc ? `Comprometimento: ${(t.exp/t.inc*100).toFixed(1)}% da receita` : '' },
-    ...(t.open > 0.004 ? [{ l:'Saldo projetado', v:t.bal - t.open, sg:true, hint:`Período após pagar ${brl(t.open)} em aberto` }] : []),   // projeção: só aparece havendo despesa em aberto no filtro
+    ...(t.open > 0.004 ? [{ l:'Saldo projetado', v:round2(t.bal - t.open), sg:true, hint:`Período após pagar ${brl(t.open)} em aberto` }] : []),   // projeção: só aparece havendo despesa em aberto no filtro
     { l:'Saldo final', v:b.close, sg:true, hint:closeHint },
-    ...(t.open > 0.004 ? [{ l:'Saldo final projetado', v:b.close - t.open, sg:true, hint:`Saldo final após pagar ${brl(t.open)} em aberto` }] : []),
+    ...(t.open > 0.004 ? [{ l:'Saldo final projetado', v:round2(b.close - t.open), sg:true, hint:`Saldo final após pagar ${brl(t.open)} em aberto` }] : []),
     cnt ] };
 }
 const fmtK = i => i.count ? String(i.v) : i.pct ? fmtPct(i.v) : brl(i.v);
