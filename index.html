@@ -965,21 +965,32 @@ let prevLinked = true;
 const prevOf = r => r.previsao || r.data;
 const dmDate = (r, f) => parseBR(f === 'previsao' ? prevOf(r) : r.data);
 const dateOf = r => dmDate(r, DM);
-const dmName = () => DMF.length === 2 ? 'ocorrência e previsão' : DM === 'previsao' ? 'previsão' : 'ocorrência';
-const dmBy = () => DMF.length === 2 ? ' (ocorrência ou previsão)' : DM === 'previsao' ? ' (previsão)' : '';
-const chSfx = () => DMF.length === 2 ? ' (ocorrência/previsão)' : DM === 'previsao' ? ' (por previsão)' : '';
+// Com uma Situação escolhida (quitadas, em aberto, vencidas), o período vale pelo VENCIMENTO (Previsão), qualquer que seja o "Período por".
+const porVenc = () => MOD === 'F' && $('#fSt').value !== 'all';
+const pDMF = () => porVenc() ? ['previsao'] : DMF;   // datas que de fato valem no painel
+const pDM = () => porVenc() ? 'previsao' : DM;
+const dmLabel = (l, m) => l.length === 2 ? 'ocorrência e previsão' : m === 'previsao' ? 'previsão' : 'ocorrência';
+const dmName = () => dmLabel(pDMF(), pDM());
+const dmBy = () => pDMF().length === 2 ? ' (ocorrência ou previsão)' : pDM() === 'previsao' ? ' (previsão)' : '';
+const chSfx = () => pDMF().length === 2 ? ' (ocorrência/previsão)' : pDM() === 'previsao' ? ' (por previsão)' : '';
 function setDM(arr){ DMF = ['data','previsao'].filter(f => arr.includes(f)); if (!DMF.length) DMF = ['data']; DM = DMF.includes('data') ? 'data' : 'previsao'; }
-function refDate(r){   // com as duas datas marcadas e um intervalo definido, usa a data que de fato o coloca no período
-  if (DMF.length < 2 || (!RNG.fd && !RNG.td)) return dateOf(r);
-  for (const f of DMF) { const d = dmDate(r, f); if ((!RNG.fd || d >= RNG.fd) && (!RNG.td || d <= RNG.td)) return d; }
-  return dateOf(r);
+function refDate(r, l = pDMF()){   // com as duas datas marcadas e um intervalo definido, usa a data que de fato o coloca no período
+  const first = dmDate(r, l.includes('data') ? 'data' : 'previsao');
+  if (l.length < 2 || (!RNG.fd && !RNG.td)) return first;
+  for (const f of l) { const d = dmDate(r, f); if ((!RNG.fd || d >= RNG.fd) && (!RNG.td || d <= RNG.td)) return d; }
+  return first;
 }
 const DM_ITEMS = [{ v:'data', t:'Ocorrência' }, { v:'previsao', t:'Previsão' }];
 MS.fDm = initMulti('#fDm', 'Todos', () => onDmChange());
 MS.fDm.setItems(DM_ITEMS);
 (() => { let sel = ['data']; try { const v = localStorage.getItem('fp-dm'); if (v === 'previsao' || v === 'data') sel = [v]; else { const a = JSON.parse(v); if (Array.isArray(a) && a.some(x => x==='data' || x==='previsao')) sel = a; } } catch {} setDM(sel); MS.fDm.setSel(DMF); })();
 sortKey = DM;
-function paintDM(){ $('#chT1').textContent = MODCFG[MOD].c1 + chSfx(); }
+function paintDM(){
+  $('#chT1').textContent = MODCFG[MOD].c1 + chSfx();
+  const btn = $('#fDm .ms-btn'), fixo = porVenc();
+  btn.disabled = fixo; btn.title = fixo ? 'Com uma Situação selecionada, o período vale pelo vencimento (Previsão)' : 'Datas consideradas pelo filtro De/Até';
+  if (fixo) { MS.fDm.close(); $('#fDm .ms-lbl').textContent = 'Previsão (vencimento)'; } else MS.fDm.setSel(DMF);
+}
 function onDmChange(){
   const sel = MS.fDm.all ? ['data','previsao'] : [...MS.fDm.sel];
   if (!sel.length) { MS.fDm.setSel(['data']); sel.push('data'); }   // ao menos uma data precisa valer
@@ -1265,7 +1276,7 @@ function filtered(mode){   // mode='before' => lançamentos anteriores à data i
   RNG = { fd, td };
   const stOn = MOD==='F' && $('#fSt').value !== 'all';
   return data().filter(r => {
-    const ds = DMF.map(f => dmDate(r, f));
+    const ds = pDMF().map(f => dmDate(r, f));
     if (mode==='before'){ if (!fd || Math.max(...ds) >= fd) return false; }   // todas as datas marcadas antes de "De"
     else if (!ds.some(d => (!fd || d >= fd) && (!td || d <= td))) return false;   // qualquer data marcada dentro de De/Até
     if (stOn && !stMatch(r)) return false;   // vale também para o saldo inicial
@@ -1361,6 +1372,7 @@ function sorted(list){
 }
 document.querySelectorAll('th[data-s]').forEach(th=>th.onclick=()=>{ const k=th.dataset.s; sortDir = sortKey===k ? -sortDir : (k==='valor' ? -1 : 1); sortKey=k; render(); });
 function render(){
+  paintDM();
   const list = sorted(filtered()), m = metrics(list);
   const max = Math.max(1, ...m.items.filter(i=>i.bar).map(i=>i.v));
   $('#kpis').innerHTML = m.items.map(i => `<div class="card kpi ${i.cls||''}"><span>${esc(i.l)}</span><b${i.sg?` style="color:var(--${i.v>=0?'income':'expense'})"`:''}>${fmtK(i)}</b>${i.bar?`<div class="bar"><i style="width:${i.v/max*100}%"></i></div>`:''}<div class="hint">${esc(i.hint||'')}</div></div>`).join('');
@@ -2316,7 +2328,7 @@ function balModel(o){
   const rec = showR ? recP.filter(r => !o.src || srcOf(r) === o.src) : [], dAll = showD ? depP.filter(r => !o.pay || payOf(r) === o.pay) : [];
   const dq = dAll.filter(isPaid), da = dAll.filter(r => !isPaid(r)), dep = o.inc ? dAll : da;
   const prior = F.filter(r => bef(r) && isPaid(r)), open = sm(prior.filter(r => natOf(r) === 'R')) - sm(prior.filter(r => natOf(r) === 'D'));
-  const byD = (a, b) => refDate(a) - refDate(b) || String(a.descricao).localeCompare(String(b.descricao), 'pt-BR');
+  const byD = (a, b) => refDate(a, DMF) - refDate(b, DMF) || String(a.descricao).localeCompare(String(b.descricao), 'pt-BR');
   const M = { fd, td, o, showR, showD, srcOf, payOf, srcOpts:uniq(recP.map(srcOf)), payOpts:uniq(depP.map(payOf)), rec:[...rec].sort(byD), dep:[...dep].sort(byD), dq, da, open, tRec:sm(rec), tDep:sm(dep), tDq:sm(dq), tDa:sm(da) };
   M.incQuit = o.inc; M.saldoPer = M.tRec - M.tDep; M.final = open + M.saldoPer; M.venc = da.filter(r => stTxt(r) === 'Vencido'); M.tVenc = sm(M.venc);
   const big = a => a.reduce((m, r) => !m || +r.valor > +m.valor ? r : m, null); M.maiorR = big(M.rec); M.maiorD = big(M.dep);
@@ -2344,7 +2356,7 @@ function balFillOpts(M){   // opções de fonte e de tipo de pagamento vêm do p
 function renderBal(){
   const o = balOpts(); $('#bSrc').disabled = o.view === 'dep'; $('#bPay').disabled = o.view === 'rec'; $('#bQuit').disabled = o.view === 'rec';
   const M = balM = balModel(o), body = $('#bBody');
-  $('#bSub').textContent = `Período de ${balPeriod(M)} · datas consideradas: ${dmName()} · demais filtros do painel desprezados`;
+  $('#bSub').textContent = `Período de ${balPeriod(M)} · datas consideradas: ${dmLabel(DMF, DM)} · demais filtros do painel desprezados`;
   const k = (l, v, c, h) => `<div class="cc-k" style="--c:${c}"><span>${l}</span><b style="color:${c}">${brl(v)}</b><small>${h || ''}</small></div>`;
   const sg = v => v < -0.004 ? 'var(--expense)' : 'var(--income)';
   const tbl = (list, isD) => list.length ? `<div class="table-wrap"><table class="cc-t" style="min-width:${isD ? 740 : 640}px"><thead><tr><th>Ocorrência</th><th>Previsão</th><th>Descrição</th><th>${isD ? 'Categoria' : 'Fonte'}</th><th>${isD ? 'Tipo de pagamento' : 'Forma de recebimento'}</th>${isD ? '<th>Situação</th>' : ''}<th class="r">Valor</th></tr></thead><tbody>`
@@ -2390,7 +2402,7 @@ function buildBalPDF(M){
   fill(brand); doc.rect(0, 0, W, 40, 'F'); fill(gold); doc.rect(0, 40, W, 1.6, 'F');
   txt([255,255,255]); font('bold', 21); doc.text('Balanço de Receitas e Despesas', mx, 17); font('normal', 11); doc.text(`Período de ${balPeriod(M)}`, mx, 25);
   font('normal', 8.5); const who = demo ? 'Modo demonstração' : (sessionStorage.getItem('fp-user') || '');
-  doc.text(`${who ? who + '  ·  ' : ''}Datas consideradas: ${dmName()}${M.showD ? `  ·  Despesas quitadas: ${M.incQuit ? 'incluídas' : 'não incluídas'}` : ''}`, mx, 31);
+  doc.text(`${who ? who + '  ·  ' : ''}Datas consideradas: ${dmLabel(DMF, DM)}${M.showD ? `  ·  Despesas quitadas: ${M.incQuit ? 'incluídas' : 'não incluídas'}` : ''}`, mx, 31);
   if (M.fil.length) doc.text(doc.splitTextToSize('Exibição: ' + M.fil.join('  ·  '), 128)[0], mx, 36);
   font('bold', 11); doc.text('Finanças Plus', W - mx, 17, { align:'right' }); font('normal', 8); doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, W - mx, 24, { align:'right' });
   y = 49;
