@@ -12,6 +12,10 @@
  *   - Coluna Previsao (a coluna Data passa a ser a OCORRÊNCIA). Linhas antigas sem previsão assumem a própria Data.
  *   - Colunas Categoria, Modulo (F = fluxo de caixa, I = investimentos) e Natureza nos lançamentos.
  *   - Aba "Config": cadastros personalizados (naturezas, classificações, categorias, formas de pagto.) por usuário.
+ *   - Coluna Quitado nos lançamentos (Sim/Não; despesas do fluxo de caixa), com Quitado em / Quitado por.
+ *   - Preferência por usuário "Quitação automática" (aba Config, chave prefs): com a opção ativa, a rotina
+ *     diária quitarVencidasAuto marca como quitadas as despesas em aberto cujo vencimento (Previsão) chegou.
+ *     Instale o gatilho executando UMA vez a função instalarGatilhoQuitacao no editor do Apps Script.
  *   Lançamentos antigos (sem Modulo) continuam funcionando: são tratados como fluxo de caixa (F).
  *
  * Usuários ficam na aba "Usuarios" (senha guardada só como hash + salt).
@@ -19,8 +23,9 @@
  */
 const SHEET_NAME = 'Lancamentos';
 const USERS_SHEET = 'Usuarios';
-const HEADERS = ['Data', 'Descrição', 'Valor', 'Tipo Despesa', 'Qt Parcelas', 'Forma Pagto', 'Tipo Receita', 'ID', 'Usuario', 'Categoria', 'Modulo', 'Natureza', 'Previsao'];
+const HEADERS = ['Data', 'Descrição', 'Valor', 'Tipo Despesa', 'Qt Parcelas', 'Forma Pagto', 'Tipo Receita', 'ID', 'Usuario', 'Categoria', 'Modulo', 'Natureza', 'Previsao', 'Quitado', 'Quitado em', 'Quitado por'];
 const PREV_COL = 13; // Previsão (DD/MM/AAAA). Coluna Data = Ocorrência
+const QUIT_COL = 14; // Quitado: Sim/Não (despesas do Fluxo de caixa); 15 = Quitado em (data); 16 = Quitado por (origem)
 const CFG_SHEET = 'Config';
 const CFG_HEADERS = ['Email', 'Chave', 'Valor', 'Atualizado em'];
 const CFG_MAX = 45000; // limite de caracteres por célula do Sheets é 50.000
@@ -52,7 +57,7 @@ function getSheet_() {
   for (let c = U_COL; c <= NCOL; c++) {
     if (head[c - 1] !== HEADERS[c - 1]) {
       sh.getRange(1, c).setValue(HEADERS[c - 1]).setFontWeight('bold').setBackground('#0f3d3e').setFontColor('#ffffff');
-      if (c === PREV_COL) sh.getRange(1, c, sh.getMaxRows(), 1).setNumberFormat('@');   // datas como texto, como a coluna A
+      if (c >= PREV_COL) sh.getRange(1, c, sh.getMaxRows(), 1).setNumberFormat('@');   // datas e status como texto, como a coluna A
     }
   }
   return sh;
@@ -82,7 +87,8 @@ function list_(email) {
     tipoDespesa: String(r[3] || ''), parcelas: r[4] === '' ? '' : Number(r[4]),
     formaPagto: String(r[5] || ''), tipoReceita: String(r[6] || ''), id: String(r[7]),
     categoria: String(r[9] || ''), modulo: String(r[10]) === 'I' ? 'I' : 'F', natureza: String(r[11] || ''),
-    previsao: r[12] === '' || r[12] == null ? fmtDate_(r[0]) : fmtDate_(r[12])   // sem previsão = igual à ocorrência
+    previsao: r[12] === '' || r[12] == null ? fmtDate_(r[0]) : fmtDate_(r[12]),   // sem previsão = igual à ocorrência
+    quitado: String(r[13] || '').trim(), quitadoEm: fmtDate_(r[14]), quitadoPor: String(r[15] || '').trim()
   }));
 }
 
@@ -91,7 +97,8 @@ function toRow_(o, email) {
   return [String(o.data || ''), o.descricao || '', Number(o.valor) || 0, o.tipoDespesa || '',
     o.parcelas === '' || o.parcelas == null ? '' : Number(o.parcelas), o.formaPagto || '', o.tipoReceita || '',
     o.id || Utilities.getUuid(), email,
-    String(o.categoria || '').slice(0, 80), o.modulo === 'I' ? 'I' : 'F', String(o.natureza || '').slice(0, 80), String(o.previsao || o.data || '')];
+    String(o.categoria || '').slice(0, 80), o.modulo === 'I' ? 'I' : 'F', String(o.natureza || '').slice(0, 80), String(o.previsao || o.data || ''),
+    String(o.quitado || '').trim().slice(0, 5), String(o.quitadoEm || '').trim().slice(0, 40), String(o.quitadoPor || '').trim().slice(0, 60)];
 }
 
 /* ===================== CADASTROS PERSONALIZADOS (por usuário) ===================== */
@@ -123,6 +130,86 @@ function cfgSet_(email, cfg) {
   const row = [email, 'cadastros', JSON.stringify(cfg), Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm')];
   if (r < 0) { const n = sh.getLastRow() + 1; sh.getRange(n, 1, 1, 4).setNumberFormat('@').setValues([row]); }
   else sh.getRange(r, 1, 1, 4).setValues([row]);
+}
+
+/* ===================== PREFERÊNCIAS DO USUÁRIO (aba "Config", chave "prefs") =====================
+   Cada usuário decide no aplicativo se quer a QUITAÇÃO AUTOMÁTICA das despesas em aberto na data do vencimento.
+   Fica gravado na aba "Config" (uma linha por e-mail) e NÃO em UserProperties, porque propriedades de usuário
+   não ficam disponíveis para gatilhos executados pela conta do dono da planilha. */
+const PREFS_KEY = 'prefs';
+function getPrefs_(email) {
+  const sh = cfgSheet_(), r = cfgRow_(sh, email, PREFS_KEY);
+  if (r < 0) return { autoQuit: false };
+  try { const p = JSON.parse(String(sh.getRange(r, 3).getValue() || 'null')); return p && typeof p === 'object' ? { autoQuit: !!p.autoQuit } : { autoQuit: false }; }
+  catch (e) { return { autoQuit: false }; }
+}
+function setPrefs_(email, prefs) {
+  const sh = cfgSheet_(), r = cfgRow_(sh, email, PREFS_KEY);
+  const row = [email, PREFS_KEY, JSON.stringify({ autoQuit: !!(prefs && prefs.autoQuit) }), Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm')];
+  if (r < 0) { const n = sh.getLastRow() + 1; sh.getRange(n, 1, 1, 4).setNumberFormat('@').setValues([row]); }
+  else sh.getRange(r, 1, 1, 4).setValues([row]);
+}
+
+/* ===================== QUITAÇÃO AUTOMÁTICA (rotina diária) =====================
+   Marca como quitadas ('Sim') as despesas do Fluxo de caixa que estão EM ABERTO e cujo vencimento
+   (Previsão; sem previsão vale a própria Ocorrência) chegou — hoje ou antes — pertencentes a usuários
+   que optaram pela quitação automática. Idempotente: linhas já quitadas, receitas, investimentos
+   (módulo I) e usuários não-optantes nunca são alterados. Usa o fuso horário da planilha/script. */
+function hojeBR_() { return Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yyyy'); }
+function parseBR_(s) {   // aceita texto DD/MM/AAAA (as colunas de data são texto) ou Date
+  if (s instanceof Date) return isNaN(s) ? null : s;
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(s || '').trim());
+  if (!m) return null;
+  const d = new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  return isNaN(d) ? null : d;
+}
+function quitarVencidasAuto() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const hoje = parseBR_(hojeBR_());
+    const sh = getSheet_();
+    if (sh.getLastRow() < 2) return { ok: true, quitadas: 0 };
+    // quem optou pela quitação automática (aba "Config", chave "prefs")
+    const optantes = {};
+    const ush = usersSheet_();
+    if (ush.getLastRow() >= 2) ush.getRange(2, 1, ush.getLastRow() - 1, 1).getValues()
+      .forEach(l => { const e = normEmail_(l[0]); if (e && getPrefs_(e).autoQuit) optantes[e] = true; });
+    const last = sh.getLastRow(), rng = sh.getRange(2, 1, last - 1, NCOL), v = rng.getValues();
+    let n = 0;
+    for (let i = 0; i < v.length; i++) {
+      const r = v[i];
+      if (r[7] === '' || r[7] == null) continue;                       // linha sem ID = vazia
+      if (!optantes[normEmail_(r[8])]) continue;                        // usuário não optou
+      if (String(r[10]) === 'I') continue;                              // só Fluxo de caixa
+      if (String(r[6] || '').trim() !== '' || String(r[11] || '').trim() === 'Receita') continue;   // só despesas
+      if (String(r[13] || '').trim().toLowerCase() === 'sim') continue; // já quitada: não mexe
+      const venc = parseBR_(r[12] !== '' && r[12] != null ? r[12] : r[0]);   // sem previsão = ocorrência
+      if (!venc || venc > hoje) continue;                               // vence hoje ou já venceu
+      r[13] = 'Sim'; r[14] = hojeBR_(); r[15] = 'Automático (vencimento)'; n++;
+    }
+    if (n) rng.setValues(v);
+    Logger.log('quitarVencidasAuto: ' + n + ' despesa(s) quitada(s) automaticamente em ' + hojeBR_() + '.');
+    return { ok: true, quitadas: n };
+  } finally { lock.releaseLock(); }
+}
+
+/* ===================== GATILHO DIÁRIO =====================
+   Execute UMA VEZ no editor do Apps Script (Selecionar função > instalarGatilhoQuitacao > Executar) e autorize
+   as permissões. É idempotente: remove gatilhos antigos da mesma rotina antes de criar o novo, nunca duplica. */
+function instalarGatilhoQuitacao() {
+  removerGatilhosQuitacao_();
+  ScriptApp.newTrigger('quitarVencidasAuto').timeBased().everyDays(1).atHour(6).create();
+  Logger.log('Gatilho diário criado: quitarVencidasAuto rodará todo dia às 06h (fuso do script).');
+}
+function removerGatilhoQuitacao() {
+  removerGatilhosQuitacao_();
+  Logger.log('Gatilho da quitação automática removido. A rotina ainda pode ser executada manualmente no editor.');
+}
+function removerGatilhosQuitacao_() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'quitarVencidasAuto')
+    .forEach(t => ScriptApp.deleteTrigger(t));
 }
 
 /* ===== Uso dos cadastros em TODA a planilha (todos os usuários) =====
@@ -388,6 +475,13 @@ function doPost(e) {
       }
       case 'cfg_usage':
         return json_({ ok: true, usage: usageMap_() });
+      case 'prefs_get':
+        return json_({ ok: true, prefs: getPrefs_(me) });
+      case 'prefs_set': {
+        if (!body.prefs || typeof body.prefs !== 'object') return err_('Preferências inválidas');
+        setPrefs_(me, body.prefs);
+        return json_({ ok: true, prefs: getPrefs_(me) });
+      }
       case 'create': {
         const rows = (body.rows || []).map(o => toRow_(o, me));
         if (!rows.length) return err_('Nada a inserir');
